@@ -1,0 +1,665 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Cart;
+use App\Models\CitizenRequest;
+use App\Models\GroupBuy;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\PointHistory;
+use App\Models\Product;
+use App\Models\RequestOffer;
+use App\Models\Umkm;
+use App\Models\UmkmStory;
+use App\Models\User;
+use App\Models\Voucher;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Hash;
+
+class LapakSekotaController extends Controller
+{
+    private function currentSellerUmkm(): Umkm
+    {
+        /** @var User $user */
+        $user = Auth::user();
+        if ($user->umkm_id) {
+            $umkm = Umkm::find($user->umkm_id);
+            if ($umkm) {
+                return $umkm;
+            }
+        }
+
+        $umkm = Umkm::first() ?? Umkm::create([
+            'nama_usaha' => $user->name,
+            'tagline' => 'Produk lokal pilihan',
+            'jarak_meter' => 500,
+            'jarak_label' => '500 m',
+            'estimasi_menit' => 6,
+        ]);
+        $user->update(['umkm_id' => $umkm->id]);
+        return $umkm;
+    }
+
+    // ==================== AUTH ====================
+    public function showLogin()
+    {
+        if (Auth::check()) {
+            return redirect()->route('beranda');
+        }
+        return view('auth.login');
+    }
+
+    public function login(Request $request)
+    {
+        $request->validate([
+            'email' => 'required|email',
+            'password' => 'required',
+            'role' => 'required|in:pembeli,penjual',
+        ]);
+
+        if (Auth::attempt(['email' => $request->email, 'password' => $request->password])) {
+            $request->session()->regenerate();
+            /** @var User $user */
+            $user = Auth::user();
+            $updates = ['role' => $request->role];
+            if ($request->role === 'penjual' && !$user->umkm_id) {
+                $first = Umkm::first();
+                if ($first) {
+                    $updates['umkm_id'] = $first->id;
+                }
+            }
+            $user->update($updates);
+            return redirect()->route('beranda');
+        }
+
+        return back()->withErrors(['email' => 'Email atau kata sandi salah.'])->withInput();
+    }
+
+    public function register(Request $request)
+    {
+        $request->validate([
+            'name' => 'required|string|max:100',
+            'email' => 'required|email|unique:users,email',
+            'password' => 'required|min:4',
+            'role' => 'required|in:pembeli,penjual',
+        ]);
+
+        $umkmId = null;
+        if ($request->role === 'penjual') {
+            $umkm = Umkm::create([
+                'nama_usaha' => $request->name,
+                'tagline' => 'UMKM lokal baru di Lapak Sekota',
+                'jarak_meter' => 450,
+                'jarak_label' => '450 m',
+                'latitude' => -6.3460000,
+                'longitude' => 106.7390000,
+                'estimasi_menit' => 6,
+                'grafik_omzet' => [45, 65, 95, 50],
+            ]);
+            $umkmId = $umkm->id;
+        }
+
+        $user = User::create([
+            'name' => $request->name,
+            'email' => $request->email,
+            'password' => Hash::make($request->password),
+            'role' => $request->role,
+            'umkm_id' => $umkmId,
+        ]);
+
+        Auth::login($user);
+        return redirect()->route('beranda');
+    }
+
+    public function logout(Request $request)
+    {
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+        return redirect()->route('login');
+    }
+
+    // ==================== TAB 1: RINGKASAN (PENJUAL) / BERANDA (PEMBELI) ====================
+    public function index(Request $request)
+    {
+        /** @var User $user */
+        $user = Auth::user();
+
+        if ($user->role === 'penjual') {
+            $umkm = $this->currentSellerUmkm();
+            $recentOrders = Order::with('items.product')->latest('id')->take(3)->get();
+            $lowStockCount = Product::where('umkm_id', $umkm->id)->where('stok', '<=', 5)->count();
+            $pesananHariIni = max(12, Order::count());
+            $pemasukanHariIni = 840000;
+
+            return view('index', compact('umkm', 'recentOrders', 'lowStockCount', 'pesananHariIni', 'pemasukanHariIni'));
+        }
+
+        $kategori = $request->query('kategori', 'Semua');
+        $q = $request->query('q');
+
+        $products = Product::with('umkm')
+            ->where('status', 'tayang')
+            ->where('is_active', true)
+            ->when($kategori !== 'Semua', fn($query) => $query->where('kategori', $kategori))
+            ->when($q, fn($query) => $query->where('nama_produk', 'ILIKE', "%{$q}%"))
+            ->orderBy('id')
+            ->get();
+
+        $cartCount = Cart::sum('qty');
+        return view('index', compact('products', 'kategori', 'q', 'cartCount'));
+    }
+
+    public function toggleOpen()
+    {
+        $umkm = $this->currentSellerUmkm();
+        $umkm->update(['is_open' => !$umkm->is_open]);
+        return back()->with('msg', $umkm->is_open ? 'Status lapak sekarang BUKA.' : 'Status lapak sementara TUTUP.');
+    }
+
+    // ==================== TAB 3 (PENJUAL): PRODUK SAYA ====================
+    public function produkSaya(Request $request)
+    {
+        $umkm = $this->currentSellerUmkm();
+        $tab = $request->query('tab', 'tayang');
+
+        $allProducts = Product::where('umkm_id', $umkm->id)->orderBy('id')->get();
+        $countTayang = $allProducts->where('status', 'tayang')->count();
+        $countDraf = $allProducts->where('status', 'draf')->count();
+        $countHabis = $allProducts->where('status', 'habis')->count();
+
+        $products = $allProducts->where('status', $tab)->values();
+        $drafItems = $allProducts->where('status', 'draf')->values();
+
+        return view('pages.13-produk-saya', compact('umkm', 'products', 'drafItems', 'tab', 'countTayang', 'countDraf', 'countHabis'));
+    }
+
+    public function storeProduct(Request $request)
+    {
+        $request->validate([
+            'nama_produk' => 'required|string|max:120',
+            'kategori' => 'required|in:Makanan,Minuman,Fashion',
+            'harga' => 'required|integer|min:500',
+            'stok' => 'required|integer|min:0',
+            'status' => 'nullable|in:tayang,draf',
+            'foto' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        ]);
+
+        $umkm = $this->currentSellerUmkm();
+        $fotoPath = null;
+
+        if ($request->hasFile('foto')) {
+            $dir = public_path('uploads/products');
+            if (!File::exists($dir)) {
+                File::makeDirectory($dir, 0755, true);
+            }
+            $file = $request->file('foto');
+            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+            $file->move($dir, $filename);
+            $fotoPath = 'uploads/products/' . $filename;
+        }
+
+        $stok = (int) $request->stok;
+        $status = $stok === 0 ? 'habis' : ($request->input('status', 'tayang'));
+
+        Product::create([
+            'umkm_id' => $umkm->id,
+            'nama_produk' => $request->nama_produk,
+            'kategori' => $request->kategori,
+            'harga' => $request->harga,
+            'stok' => $stok,
+            'status' => $status,
+            'is_active' => $status === 'tayang' && $stok > 0,
+            'foto' => $fotoPath,
+            'warna_kartu' => 'c2',
+        ]);
+
+        return back()->with('msg', 'Produk "' . $request->nama_produk . '" berhasil ditambahkan!');
+    }
+
+    public function updateProduct(Request $request, $id)
+    {
+        $request->validate([
+            'nama_produk' => 'required|string|max:120',
+            'kategori' => 'required|in:Makanan,Minuman,Fashion',
+            'harga' => 'required|integer|min:500',
+            'stok' => 'required|integer|min:0',
+            'foto' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+        ]);
+
+        $umkm = $this->currentSellerUmkm();
+        $product = Product::where('umkm_id', $umkm->id)->findOrFail($id);
+        $fotoPath = $product->foto;
+
+        if ($request->hasFile('foto')) {
+            if ($fotoPath && str_starts_with($fotoPath, 'uploads/products/') && File::exists(public_path($fotoPath))) {
+                File::delete(public_path($fotoPath));
+            }
+            $dir = public_path('uploads/products');
+            if (!File::exists($dir)) {
+                File::makeDirectory($dir, 0755, true);
+            }
+            $file = $request->file('foto');
+            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+            $file->move($dir, $filename);
+            $fotoPath = 'uploads/products/' . $filename;
+        }
+
+        $stok = (int) $request->stok;
+        $status = $stok === 0 ? 'habis' : ($product->status === 'draf' ? 'draf' : 'tayang');
+
+        $product->update([
+            'nama_produk' => $request->nama_produk,
+            'kategori' => $request->kategori,
+            'harga' => $request->harga,
+            'stok' => $stok,
+            'status' => $status,
+            'is_active' => $status === 'tayang' && $stok > 0,
+            'foto' => $fotoPath,
+        ]);
+
+        return back()->with('msg', 'Produk "' . $product->nama_produk . '" berhasil diperbarui!');
+    }
+
+    public function toggleProduct($id)
+    {
+        $umkm = $this->currentSellerUmkm();
+        $product = Product::where('umkm_id', $umkm->id)->findOrFail($id);
+        $nextActive = !$product->is_active;
+
+        $product->update([
+            'is_active' => $nextActive,
+            'status' => $nextActive ? 'tayang' : 'habis',
+        ]);
+
+        return back()->with('msg', $nextActive ? 'Produk ditayangkan.' : 'Produk dinonaktifkan.');
+    }
+
+    public function deleteProduct($id)
+    {
+        $umkm = $this->currentSellerUmkm();
+        $product = Product::where('umkm_id', $umkm->id)->findOrFail($id);
+        if ($product->foto && str_starts_with($product->foto, 'uploads/products/') && File::exists(public_path($product->foto))) {
+            File::delete(public_path($product->foto));
+        }
+        $product->delete();
+        return back()->with('msg', 'Produk berhasil dihapus.');
+    }
+
+    // ==================== PESANAN MASUK (PENJUAL) & DAFTAR PESANAN (PEMBELI) ====================
+    public function daftarPesanan(Request $request)
+    {
+        $statusFilter = $request->query('status', 'Semua');
+        $allOrders = Order::with('items.product.umkm')->latest('id')->get();
+
+        $counts = [
+            'Baru' => $allOrders->where('status_pesanan', 'Baru')->count(),
+            'Disiapkan' => $allOrders->where('status_pesanan', 'Disiapkan')->count(),
+            'Dijemput' => $allOrders->where('status_pesanan', 'Dijemput')->count(),
+            'Selesai' => $allOrders->where('status_pesanan', 'Selesai')->count(),
+        ];
+
+        $orders = $statusFilter === 'Semua'
+            ? $allOrders
+            : $allOrders->where('status_pesanan', $statusFilter)->values();
+
+        return view('pages.11-pesanan-list', compact('orders', 'statusFilter', 'counts'));
+    }
+
+    public function pesananDibuat($kode = null)
+    {
+        $order = $kode
+            ? Order::with('items.product.umkm')->where('nomor_pesanan', $kode)->first()
+            : Order::with('items.product.umkm')->latest('id')->first();
+
+        if (!$order) {
+            return redirect()->route('pesanan.list')->with('msg', 'Belum ada data pesanan.');
+        }
+
+        return view('pages.10-pesanan-dibuat', compact('order'));
+    }
+
+    public function updateStatusPesanan(Request $request, $kode)
+    {
+        $order = Order::where('nomor_pesanan', $kode)->firstOrFail();
+        $status = $request->status_pesanan;
+        $jadwal = $order->jadwal_jemput;
+
+        if ($status === 'Dijemput') {
+            $jadwal = 'Sudah dijemput ' . ($order->nama_kurir ?? 'Kurir Agus');
+        }
+
+        $order->update([
+            'status_pesanan' => $status,
+            'jadwal_jemput' => $jadwal,
+        ]);
+
+        return back()->with('msg', "Status {$order->nomor_pesanan} diperbarui menjadi {$status}.");
+    }
+
+    public function batalkanPesanan($kode)
+    {
+        $order = Order::where('nomor_pesanan', $kode)->firstOrFail();
+        $order->update(['status_pesanan' => 'Dibatalkan']);
+        return back()->with('msg', 'Pesanan ' . $kode . ' dibatalkan.');
+    }
+
+    // ==================== TAB 4 (PENJUAL): RAPOR USAHA ====================
+    public function raporUsaha()
+    {
+        $umkm = $this->currentSellerUmkm();
+        return view('pages.03-rapor-usaha', compact('umkm'));
+    }
+
+    public function toggleBankAccess()
+    {
+        $umkm = $this->currentSellerUmkm();
+        $umkm->update(['izinkan_bank' => !$umkm->izinkan_bank]);
+        return back()->with('msg', $umkm->izinkan_bank ? 'Akses Bank Daerah diaktifkan.' : 'Akses Bank Daerah dicabut.');
+    }
+
+    public function kirimRapor()
+    {
+        $umkm = $this->currentSellerUmkm();
+        $umkm->update(['status_bank' => 'ditinjau']);
+        return back()->with('msg', 'Rapor usaha berhasil dibagikan ke Bank Daerah!');
+    }
+
+    // ==================== FITUR PEMBELI (KERANJANG, CHECKOUT, GPS, PATUNGAN, POIN, AKUN) ====================
+    public function keranjang(Request $request)
+    {
+        $items = Cart::with('product.umkm')->orderBy('id')->get();
+        $subtotal = $items->sum(fn($item) => $item->qty * $item->harga_satuan);
+
+        $kodeVoucher = $request->query('voucher');
+        $potongan = 0;
+        if ($kodeVoucher) {
+            $v = Voucher::where('kode_voucher', strtoupper($kodeVoucher))->first();
+            if ($v) {
+                $potongan = $v->is_persen
+                    ? min($v->maks_diskon ?? 20000, (int) round($subtotal * ($v->nominal_diskon / 100)))
+                    : $v->nominal_diskon;
+            }
+        }
+        $total = max(0, $subtotal - $potongan);
+
+        return view('pages.08-keranjang', compact('items', 'subtotal', 'potongan', 'total', 'kodeVoucher'));
+    }
+
+    public function tambahKeranjang(Request $request)
+    {
+        $product = Product::findOrFail($request->product_id);
+        $cart = Cart::where('product_id', $product->id)->where('is_patungan', false)->first();
+
+        if ($cart) {
+            $cart->increment('qty');
+        } else {
+            Cart::create([
+                'product_id' => $product->id,
+                'qty' => 1,
+                'harga_satuan' => $product->harga,
+                'is_patungan' => false,
+            ]);
+        }
+
+        return redirect()->route('keranjang');
+    }
+
+    public function updateQty(Request $request, $id)
+    {
+        $cart = Cart::findOrFail($id);
+        if ($request->action === 'inc') {
+            $cart->increment('qty');
+        } elseif ($request->action === 'dec') {
+            $cart->qty > 1 ? $cart->decrement('qty') : $cart->delete();
+        }
+        return back();
+    }
+
+    public function checkout()
+    {
+        $items = Cart::with('product.umkm')->orderBy('id')->get();
+        $jumlahToko = $items->pluck('product.umkm_id')->unique()->count();
+        $subtotal = $items->sum(fn($item) => $item->qty * $item->harga_satuan);
+        $ongkir = 5000;
+        $total = $subtotal + $ongkir;
+        $estimasiPoin = (int) floor($subtotal / 1000);
+
+        return view('pages.09-checkout', compact('items', 'jumlahToko', 'subtotal', 'ongkir', 'total', 'estimasiPoin'));
+    }
+
+    public function prosesCheckout(Request $request)
+    {
+        $items = Cart::with('product')->get();
+        if ($items->isEmpty()) {
+            return redirect()->route('beranda');
+        }
+
+        $order = DB::transaction(function () use ($request, $items) {
+            $subtotal = $items->sum(fn($i) => $i->qty * $i->harga_satuan);
+            $metodePengiriman = $request->input('metode_pengiriman', 'Kurir lokal');
+            $ongkir = $metodePengiriman === 'Ambil di toko' ? 0 : 5000;
+            $metodePembayaran = $request->input('metode_pembayaran', 'QRIS');
+            $totalBayar = $subtotal + $ongkir;
+            $poin = (int) floor($subtotal / 1000);
+
+            $order = Order::create([
+                'nomor_pesanan' => '#LS-' . random_int(1000, 9999),
+                'nama_penerima' => $request->input('nama_penerima', Auth::user()->name),
+                'no_hp' => $request->input('no_hp', '0812-8890-4412'),
+                'alamat' => $request->input('alamat', 'Jl. Surya Kencana No. 12, Pamulang'),
+                'latitude' => $request->input('latitude') ?: null,
+                'longitude' => $request->input('longitude') ?: null,
+                'metode_pengiriman' => $metodePengiriman,
+                'jadwal_jemput' => 'Jemput siang 12.00',
+                'ongkir' => $ongkir,
+                'metode_pembayaran' => $metodePembayaran,
+                'subtotal' => $subtotal,
+                'potongan_voucher' => 0,
+                'total_bayar' => $totalBayar,
+                'poin_didapat' => $poin,
+                'status_pesanan' => 'Baru',
+                'nama_kurir' => 'Kurir Agus',
+                'hp_kurir' => '6281234567890',
+            ]);
+
+            foreach ($items as $item) {
+                OrderItem::create([
+                    'order_id' => $order->id,
+                    'product_id' => $item->product_id,
+                    'qty' => $item->qty,
+                    'harga_satuan' => $item->harga_satuan,
+                    'keterangan' => $item->catatan_varian,
+                ]);
+            }
+
+            PointHistory::create([
+                'keterangan' => 'Belanja lokal (' . $order->nomor_pesanan . ')',
+                'perubahan' => $poin,
+            ]);
+
+            Cart::truncate();
+            return $order;
+        });
+
+        return redirect()->route('pesanan-dibuat', $order->nomor_pesanan);
+    }
+
+    public function akun()
+    {
+        /** @var User $user */
+        $user = Auth::user();
+        $totalPoin = (int) PointHistory::sum('perubahan');
+        $totalPesanan = Order::count();
+        $umkm = $user->role === 'penjual' ? $this->currentSellerUmkm() : null;
+
+        return view('pages.12-akun', compact('user', 'totalPoin', 'totalPesanan', 'umkm'));
+    }
+
+    public function sekitarSaya(Request $request)
+    {
+        $radius = (int) $request->query('radius', 2000);
+        $userLat = $request->query('lat') ? (float) $request->query('lat') : null;
+        $userLng = $request->query('lng') ? (float) $request->query('lng') : null;
+
+        $allUmkms = Umkm::all();
+        $offsets = [[0.0032, 0.0018], [-0.0065, 0.0048], [0.0085, -0.0068]];
+
+        $umkms = $allUmkms->map(function ($umkm, $idx) use ($userLat, $userLng, $offsets) {
+            if ($userLat !== null && $userLng !== null) {
+                $lat = $umkm->latitude;
+                $lng = $umkm->longitude;
+                $rawDist = ($lat && $lng) ? $this->haversineMeters($userLat, $userLng, $lat, $lng) : 999999;
+                if ($rawDist > 15000) {
+                    $off = $offsets[$idx % count($offsets)];
+                    $lat = $userLat + $off[0];
+                    $lng = $userLng + $off[1];
+                }
+                $meter = (int) round($this->haversineMeters($userLat, $userLng, $lat, $lng));
+                $umkm->live_lat = $lat;
+                $umkm->live_lng = $lng;
+                $umkm->jarak_meter = $meter;
+                $umkm->jarak_label = $meter < 1000 ? "{$meter} m" : number_format($meter / 1000, 1, ',', '.') . ' km';
+                $umkm->estimasi_menit = max(1, (int) round($meter / 80));
+            } else {
+                $umkm->live_lat = $umkm->latitude ?? -6.3452;
+                $umkm->live_lng = $umkm->longitude ?? 106.7381;
+            }
+            return $umkm;
+        })->filter(fn($u) => $u->jarak_meter <= $radius)->sortBy('jarak_meter')->values();
+
+        return view('pages.02-sekitar-saya', compact('umkms', 'radius', 'userLat', 'userLng'));
+    }
+
+    private function haversineMeters(float $lat1, float $lon1, float $lat2, float $lon2): float
+    {
+        $earthRadius = 6371000;
+        $dLat = deg2rad($lat2 - $lat1);
+        $dLon = deg2rad($lon2 - $lon1);
+        $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLon / 2) ** 2;
+        return $earthRadius * (2 * atan2(sqrt($a), sqrt(1 - $a)));
+    }
+
+    public function patunganBelanja()
+    {
+        if (Auth::user()->role === 'penjual') {
+            return redirect()->route('beranda');
+        }
+        $groupBuys = GroupBuy::with('product.umkm')->latest('id')->get();
+        $products = Product::with('umkm')->get();
+        return view('pages.04-patungan-belanja', compact('groupBuys', 'products'));
+    }
+
+    public function storePatungan(Request $request)
+    {
+        $product = Product::findOrFail($request->product_id);
+        GroupBuy::create([
+            'product_id' => $product->id,
+            'harga_normal' => $product->harga,
+            'harga_patungan' => (int) round($product->harga * 0.9),
+            'peserta_saat_ini' => 1,
+            'target_peserta' => $request->target_peserta,
+            'ongkir_per_orang' => 5000,
+        ]);
+        return back()->with('msg', 'Program patungan belanja berhasil dibuat!');
+    }
+
+    public function gabungPatungan($id)
+    {
+        $gb = GroupBuy::findOrFail($id);
+        if ($gb->peserta_saat_ini < $gb->target_peserta) {
+            $gb->increment('peserta_saat_ini');
+        }
+        Cart::create([
+            'product_id' => $gb->product_id,
+            'qty' => 1,
+            'harga_satuan' => $gb->harga_patungan,
+            'is_patungan' => true,
+            'catatan_varian' => 'harga patungan',
+        ]);
+        return redirect()->route('keranjang');
+    }
+
+    public function ceritaUmkm()
+    {
+        $stories = UmkmStory::latest('id')->get();
+        return view('pages.05-cerita-umkm', compact('stories'));
+    }
+
+    public function storeCerita(Request $request)
+    {
+        $umkm = $this->currentSellerUmkm();
+        UmkmStory::create([
+            'umkm_id' => $umkm->id,
+            'nama_umkm' => $umkm->nama_usaha,
+            'subjudul' => $umkm->tagline ?? 'Update hari ini',
+            'cerita' => $request->cerita,
+            'poin_1' => 'Dibagikan langsung oleh pemilik lapak',
+            'poin_2' => 'Produk segar & siap pesan hari ini',
+            'foto' => $umkm->foto,
+            'warna_kartu' => 'c4',
+        ]);
+        return back()->with('msg', 'Cerita usahamu berhasil dibagikan!');
+    }
+
+    public function poinBelanja()
+    {
+        $totalPoin = (int) PointHistory::sum('perubahan');
+        $vouchers = Voucher::orderBy('poin_dibutuhkan')->get();
+        $histories = PointHistory::orderBy('id')->get();
+        return view('pages.06-poin-belanja', compact('totalPoin', 'vouchers', 'histories'));
+    }
+
+    public function tukarVoucher($id)
+    {
+        $voucher = Voucher::findOrFail($id);
+        $totalPoin = (int) PointHistory::sum('perubahan');
+        if ($totalPoin >= $voucher->poin_dibutuhkan) {
+            PointHistory::create([
+                'keterangan' => 'Tukar ' . strtolower($voucher->nama_voucher),
+                'perubahan' => -$voucher->poin_dibutuhkan,
+            ]);
+            return back()->with('msg', "Voucher {$voucher->nama_voucher} berhasil ditukar!");
+        }
+        return back()->with('msg', 'Poin belum mencukupi.');
+    }
+
+    public function requestWarga()
+    {
+        $requests = CitizenRequest::with('offers')->latest('id')->get();
+        return view('pages.07-request-warga', compact('requests'));
+    }
+
+    public function storeRequest(Request $request)
+    {
+        CitizenRequest::create([
+            'judul_request' => $request->judul_request,
+            'pemohon' => Auth::user()->name,
+            'budget' => $request->budget,
+            'status' => 'Terbuka',
+        ]);
+        return back()->with('msg', 'Permintaan produk berhasil diajukan.');
+    }
+
+    public function tawarRequest(Request $request, $id)
+    {
+        $umkm = $this->currentSellerUmkm();
+        RequestOffer::create([
+            'citizen_request_id' => $id,
+            'nama_umkm' => $umkm->nama_usaha,
+            'harga_tawaran' => $request->harga_tawaran,
+            'catatan' => $request->catatan ?: 'Siap diproses sesuai pesanan',
+        ]);
+        return back()->with('msg', 'Penawaran produk berhasil dikirim!');
+    }
+
+    public function tutupRequest($id)
+    {
+        CitizenRequest::where('id', $id)->update(['status' => 'Ditutup']);
+        return back()->with('msg', 'Permintaan telah ditutup.');
+    }
+}

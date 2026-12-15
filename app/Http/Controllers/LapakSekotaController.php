@@ -405,7 +405,7 @@ class LapakSekotaController extends Controller
         return back()->with('msg', 'Pesanan ' . $kode . ' dibatalkan.');
     }
 
-       // ==================== TAB 4 (PENJUAL): RAPOR USAHA ====================
+    // ==================== TAB 4 (PENJUAL): RAPOR USAHA ====================
     public function raporUsaha()
     {
         $umkm = $this->currentSellerUmkm();
@@ -422,7 +422,11 @@ class LapakSekotaController extends Controller
                 ->sum(fn($item) => $item->qty * $item->harga_satuan);
         });
 
-        $grafik = is_array($umkm->grafik_omzet) ? $umkm->grafik_omzet : [0, 0, 0, 0];
+        $rawGrafik = $umkm->grafik_omzet;
+        if (is_string($rawGrafik)) {
+            $rawGrafik = json_decode($rawGrafik, true);
+        }
+        $grafik = (is_array($rawGrafik) && count($rawGrafik) === 4) ? $rawGrafik : [0, 0, 0, 0];
         $hasActivity = $totalTransaksi > 0 || array_sum($grafik) > 0;
 
         if ($totalTransaksi === 0 && array_sum($grafik) > 0) {
@@ -460,6 +464,19 @@ class LapakSekotaController extends Controller
         ));
     }
 
+    public function toggleBankAccess()
+    {
+        $umkm = $this->currentSellerUmkm();
+        $umkm->update(['izinkan_bank' => !$umkm->izinkan_bank]);
+        return back()->with('msg', $umkm->izinkan_bank ? 'Akses Bank Daerah diaktifkan.' : 'Akses Bank Daerah dicabut.');
+    }
+
+    public function kirimRapor()
+    {
+        $umkm = $this->currentSellerUmkm();
+        $umkm->update(['status_bank' => 'ditinjau']);
+        return back()->with('msg', 'Rapor usaha berhasil dibagikan ke Bank Daerah!');
+    }
 
     // ==================== FITUR PEMBELI (KERANJANG, CHECKOUT, GPS, PATUNGAN, POIN, AKUN) ====================
     public function keranjang(Request $request)

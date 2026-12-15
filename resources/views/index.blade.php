@@ -9,7 +9,7 @@
 @endphp
 
 @if($isPenjual)
-    {{-- ==================== MOCKUP 1: RINGKASAN PENJUAL ==================== --}}
+    {{-- ==================== RINGKASAN PENJUAL ==================== --}}
     <div class="row" style="margin-bottom:14px">
         <div>
             <small>Halo,</small>
@@ -74,7 +74,7 @@
         </a>
     @endforeach
 
-    {{-- Tombol KELUAR sesuai Mockup --}}
+    {{-- Tombol KELUAR --}}
     <div style="text-align:center;margin-top:28px">
         <form method="POST" action="{{ route('logout') }}">
             @csrf
@@ -127,10 +127,15 @@
 
     <div class="grid">
         @foreach($products as $product)
+            @php
+                $fotoSrc = $product->foto
+                    ? (str_starts_with($product->foto, 'data:') ? $product->foto : asset($product->foto))
+                    : '';
+            @endphp
             <div class="card">
                 <span class="foto l {{ $product->warna_kartu }}">
-                    @if($product->foto)
-                        <img src="{{ asset($product->foto) }}" alt="{{ $product->nama_produk }}" onerror="this.remove()">
+                    @if($fotoSrc)
+                        <img src="{{ $fotoSrc }}" alt="{{ $product->nama_produk }}" onerror="this.remove()">
                     @endif
                 </span>
                 <small><i data-lucide="store" style="width:11px;height:11px;vertical-align:-1px"></i> {{ $product->umkm->nama_usaha }}</small>

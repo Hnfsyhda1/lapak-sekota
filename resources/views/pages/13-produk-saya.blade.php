@@ -5,7 +5,7 @@
 @section('content')
 <h1 style="margin-bottom:12px">Produk Saya</h1>
 
-{{-- Kotak Info WhatsApp Sesuai Mockup 3 --}}
+{{-- Kotak Info WhatsApp --}}
 <div class="alert-wa">
     <b style="font-size:13px">Tambah produk lewat WhatsApp</b><br>
     <small style="color:#065F46">Kirim foto, harga, dan stok. Bot membuat draf, pendamping memeriksa.</small>
@@ -25,10 +25,15 @@
 
 {{-- Daftar Produk dengan Foto, Harga, Stok, Edit & Sakelar Toggle --}}
 @foreach($products as $product)
+    @php
+        $fotoSrc = $product->foto
+            ? (str_starts_with($product->foto, 'data:') ? $product->foto : asset($product->foto))
+            : '';
+    @endphp
     <div class="card row">
         <span class="foto {{ $product->warna_kartu }}" style="width:52px;height:52px;border-radius:12px">
-            @if($product->foto)
-                <img src="{{ asset($product->foto) }}" alt="{{ $product->nama_produk }}" onerror="this.remove()">
+            @if($fotoSrc)
+                <img src="{{ $fotoSrc }}" alt="{{ $product->nama_produk }}" onerror="this.remove()">
             @endif
         </span>
         <div class="grow">
@@ -41,7 +46,7 @@
                 data-kategori="{{ $product->kategori }}"
                 data-harga="{{ $product->harga }}"
                 data-stok="{{ $product->stok }}"
-                data-foto="{{ $product->foto ? asset($product->foto) : '' }}"
+                data-foto="{{ $fotoSrc }}"
                 onclick="bukaModalEdit(this)"
                 style="border:0;background:none;color:var(--g);font-size:11px;font-weight:700;cursor:pointer;margin-left:6px">
                 · Edit
@@ -58,7 +63,7 @@
     </div>
 @endforeach
 
-{{-- Kartu Draf Sesuai Mockup 3 --}}
+{{-- Kartu Draf --}}
 @if($tab === 'tayang' && $drafItems->isNotEmpty())
     @foreach($drafItems as $draf)
         <div class="card-dashed row">
@@ -116,7 +121,7 @@
                 <span class="preview-thumb" id="previewTambah"><i data-lucide="image-plus"></i></span>
                 <div class="grow">
                     <b style="font-size:12px">Upload Foto Produk</b><br>
-                    <small id="namaFileTambah">Pilih gambar JPG/PNG/WebP</small>
+                    <small id="namaFileTambah">Pilih gambar JPG/PNG/WebP (maks. 2MB)</small>
                 </div>
             </label>
             <input type="file" id="fotoTambah" name="foto" accept="image/*" style="display:none" onchange="previewGambar(this, 'previewTambah', 'namaFileTambah')">
@@ -188,6 +193,9 @@
         document.getElementById('editStok').value = btn.dataset.stok;
         if (btn.dataset.foto) {
             document.getElementById('previewEdit').innerHTML = `<img src="${btn.dataset.foto}" alt="">`;
+        } else {
+            document.getElementById('previewEdit').innerHTML = `<i data-lucide="image"></i>`;
+            lucide.createIcons();
         }
         document.getElementById('modalEdit').classList.add('open');
     }

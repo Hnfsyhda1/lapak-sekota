@@ -44,6 +44,24 @@ class LapakSekotaController extends Controller
         return $umkm;
     }
 
+    private function simpanFotoProduk($file): string
+    {
+        if (isset($_ENV['VERCEL']) || isset($_SERVER['VERCEL']) || config('app.env') === 'production') {
+            $info = @getimagesize($file->getRealPath());
+            $mime = $info['mime'] ?? $file->getClientMimeType() ?? 'image/jpeg';
+            $base64 = base64_encode(file_get_contents($file->getRealPath()));
+            return "data:{$mime};base64,{$base64}";
+        }
+
+        $dir = public_path('uploads/products');
+        if (!File::exists($dir)) {
+            File::makeDirectory($dir, 0755, true);
+        }
+        $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+        $file->move($dir, $filename);
+        return 'uploads/products/' . $filename;
+    }
+
     // ==================== AUTH ====================
     public function showLogin()
     {
@@ -186,21 +204,14 @@ class LapakSekotaController extends Controller
             'harga' => 'required|integer|min:500',
             'stok' => 'required|integer|min:0',
             'status' => 'nullable|in:tayang,draf',
-            'foto' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+            'foto' => 'nullable|file|max:2048',
         ]);
 
         $umkm = $this->currentSellerUmkm();
         $fotoPath = null;
 
         if ($request->hasFile('foto')) {
-            $dir = public_path('uploads/products');
-            if (!File::exists($dir)) {
-                File::makeDirectory($dir, 0755, true);
-            }
-            $file = $request->file('foto');
-            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-            $file->move($dir, $filename);
-            $fotoPath = 'uploads/products/' . $filename;
+            $fotoPath = $this->simpanFotoProduk($request->file('foto'));
         }
 
         $stok = (int) $request->stok;
@@ -228,7 +239,7 @@ class LapakSekotaController extends Controller
             'kategori' => 'required|in:Makanan,Minuman,Fashion',
             'harga' => 'required|integer|min:500',
             'stok' => 'required|integer|min:0',
-            'foto' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:2048',
+            'foto' => 'nullable|file|max:2048',
         ]);
 
         $umkm = $this->currentSellerUmkm();
@@ -236,17 +247,10 @@ class LapakSekotaController extends Controller
         $fotoPath = $product->foto;
 
         if ($request->hasFile('foto')) {
-            if ($fotoPath && str_starts_with($fotoPath, 'uploads/products/') && File::exists(public_path($fotoPath))) {
+            if (!isset($_ENV['VERCEL']) && !isset($_SERVER['VERCEL']) && $fotoPath && str_starts_with($fotoPath, 'uploads/products/') && File::exists(public_path($fotoPath))) {
                 File::delete(public_path($fotoPath));
             }
-            $dir = public_path('uploads/products');
-            if (!File::exists($dir)) {
-                File::makeDirectory($dir, 0755, true);
-            }
-            $file = $request->file('foto');
-            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-            $file->move($dir, $filename);
-            $fotoPath = 'uploads/products/' . $filename;
+            $fotoPath = $this->simpanFotoProduk($request->file('foto'));
         }
 
         $stok = (int) $request->stok;
@@ -283,7 +287,7 @@ class LapakSekotaController extends Controller
     {
         $umkm = $this->currentSellerUmkm();
         $product = Product::where('umkm_id', $umkm->id)->findOrFail($id);
-        if ($product->foto && str_starts_with($product->foto, 'uploads/products/') && File::exists(public_path($product->foto))) {
+        if (!isset($_ENV['VERCEL']) && !isset($_SERVER['VERCEL']) && $product->foto && str_starts_with($product->foto, 'uploads/products/') && File::exists(public_path($product->foto))) {
             File::delete(public_path($product->foto));
         }
         $product->delete();

@@ -33,13 +33,24 @@ class LapakSekotaController extends Controller
             }
         }
 
-        $umkm = Umkm::first() ?? Umkm::create([
-            'nama_usaha' => $user->name,
-            'tagline' => 'Produk lokal pilihan',
-            'jarak_meter' => 500,
-            'jarak_label' => '500 m',
-            'estimasi_menit' => 6,
-        ]);
+        // Cari UMKM berdasarkan nama user yang sudah terdaftar sebelumnya
+        $umkm = Umkm::where('nama_usaha', $user->name)->first();
+
+        if (!$umkm) {
+            $umkm = Umkm::create([
+                'nama_usaha' => $user->name,
+                'tagline' => 'UMKM lokal di Lapak Sekota',
+                'is_open' => true,
+                'jarak_meter' => 500,
+                'jarak_label' => '500 m',
+                'latitude' => -6.3460000,
+                'longitude' => 106.7390000,
+                'estimasi_menit' => 6,
+                'grafik_omzet' => [45, 65, 95, 50],
+                'izinkan_bank' => true,
+            ]);
+        }
+
         $user->update(['umkm_id' => $umkm->id]);
         return $umkm;
     }
@@ -84,12 +95,24 @@ class LapakSekotaController extends Controller
             /** @var User $user */
             $user = Auth::user();
             $updates = ['role' => $request->role];
+
             if ($request->role === 'penjual' && !$user->umkm_id) {
-                $first = Umkm::first();
-                if ($first) {
-                    $updates['umkm_id'] = $first->id;
-                }
+                $ownUmkm = Umkm::where('nama_usaha', $user->name)->first()
+                    ?? Umkm::create([
+                        'nama_usaha' => $user->name,
+                        'tagline' => 'UMKM lokal di Lapak Sekota',
+                        'is_open' => true,
+                        'jarak_meter' => 500,
+                        'jarak_label' => '500 m',
+                        'latitude' => -6.3460000,
+                        'longitude' => 106.7390000,
+                        'estimasi_menit' => 6,
+                        'grafik_omzet' => [45, 65, 95, 50],
+                        'izinkan_bank' => true,
+                    ]);
+                $updates['umkm_id'] = $ownUmkm->id;
             }
+
             $user->update($updates);
             return redirect()->route('beranda');
         }
@@ -111,12 +134,14 @@ class LapakSekotaController extends Controller
             $umkm = Umkm::create([
                 'nama_usaha' => $request->name,
                 'tagline' => 'UMKM lokal baru di Lapak Sekota',
+                'is_open' => true,
                 'jarak_meter' => 450,
                 'jarak_label' => '450 m',
                 'latitude' => -6.3460000,
                 'longitude' => 106.7390000,
                 'estimasi_menit' => 6,
                 'grafik_omzet' => [45, 65, 95, 50],
+                'izinkan_bank' => true,
             ]);
             $umkmId = $umkm->id;
         }
@@ -130,7 +155,9 @@ class LapakSekotaController extends Controller
         ]);
 
         Auth::login($user);
-        return redirect()->route('beranda');
+        $request->session()->regenerate();
+
+        return redirect()->route('beranda')->with('msg', 'Selamat datang, ' . $user->name . '!');
     }
 
     public function logout(Request $request)
@@ -149,10 +176,15 @@ class LapakSekotaController extends Controller
 
         if ($user->role === 'penjual') {
             $umkm = $this->currentSellerUmkm();
-            $recentOrders = Order::with('items.product')->latest('id')->take(3)->get();
+            $sellerOrders = Order::with('items.product')
+                ->whereHas('items.product', fn($q) => $q->where('umkm_id', $umkm->id))
+                ->latest('id')
+                ->get();
+
+            $recentOrders = $sellerOrders->take(3);
             $lowStockCount = Product::where('umkm_id', $umkm->id)->where('stok', '<=', 5)->count();
-            $pesananHariIni = max(12, Order::count());
-            $pemasukanHariIni = 840000;
+            $pesananHariIni = $sellerOrders->count();
+            $pemasukanHariIni = $sellerOrders->sum('total_bayar');
 
             return view('index', compact('umkm', 'recentOrders', 'lowStockCount', 'pesananHariIni', 'pemasukanHariIni'));
         }
@@ -297,8 +329,17 @@ class LapakSekotaController extends Controller
     // ==================== PESANAN MASUK (PENJUAL) & DAFTAR PESANAN (PEMBELI) ====================
     public function daftarPesanan(Request $request)
     {
+        /** @var User $user */
+        $user = Auth::user();
         $statusFilter = $request->query('status', 'Semua');
-        $allOrders = Order::with('items.product.umkm')->latest('id')->get();
+
+        $query = Order::with('items.product.umkm')->latest('id');
+        if ($user->role === 'penjual') {
+            $umkm = $this->currentSellerUmkm();
+            $query->whereHas('items.product', fn($q) => $q->where('umkm_id', $umkm->id));
+        }
+
+        $allOrders = $query->get();
 
         $counts = [
             'Baru' => $allOrders->where('status_pesanan', 'Baru')->count(),

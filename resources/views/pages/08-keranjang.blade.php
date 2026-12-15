@@ -58,9 +58,17 @@
     {{-- Form Voucher --}}
     <div class="card">
         <form method="GET" action="{{ route('keranjang') }}" class="row" style="gap:8px">
-            <input name="voucher" value="{{ $kodeVoucher }}" placeholder="Punya kode voucher? (mis. HEMAT5)" style="margin:0">
+            <input name="voucher" value="{{ $kodeVoucher }}" placeholder="Masukkan kode voucher (mis. HEMAT5)" style="margin:0">
             <button type="submit" class="btn s o" style="margin:0;white-space:nowrap">Pakai</button>
         </form>
+        @if(!empty($voucherError))
+            <small style="color:#C0392B;display:block;margin-top:6px">{{ $voucherError }}</small>
+        @elseif($kodeVoucher && $potongan > 0)
+            <div class="row" style="margin-top:8px">
+                <small style="color:var(--g);font-weight:700">Voucher {{ $kodeVoucher }} aktif (-Rp{{ number_format($potongan, 0, ',', '.') }})</small>
+                <a href="{{ route('keranjang', ['voucher' => '']) }}" style="font-size:11px;color:#C0392B;text-decoration:none">Hapus</a>
+            </div>
+        @endif
     </div>
 
     {{-- Ringkasan Total --}}
@@ -71,7 +79,7 @@
         </div>
         @if($potongan > 0)
             <div class="row" style="margin-bottom:6px;color:var(--g)">
-                <small>Potongan voucher ({{ strtoupper($kodeVoucher) }})</small>
+                <small>Potongan voucher ({{ $kodeVoucher }})</small>
                 <b>-Rp{{ number_format($potongan, 0, ',', '.') }}</b>
             </div>
         @endif
@@ -79,7 +87,7 @@
             <b>Total Belanja</b>
             <b style="font-size:16px;color:var(--g)">Rp{{ number_format($total, 0, ',', '.') }}</b>
         </div>
-        <a href="{{ route('checkout') }}" class="btn y">Lanjut ke Checkout</a>
+        <a href="{{ route('checkout', $kodeVoucher ? ['voucher' => $kodeVoucher] : []) }}" class="btn y">Lanjut ke Checkout</a>
     </div>
 @endif
 @endsection

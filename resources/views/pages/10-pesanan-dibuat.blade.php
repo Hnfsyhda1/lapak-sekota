@@ -1,112 +1,174 @@
 @extends('layouts.app')
-@section('title', 'Lacak Pesanan | Lapak Sekota')
+@section('title', 'Lacak Pesanan ' . $order->nomor_pesanan . ' | Lapak Sekota')
 @section('tabbar', 'pesanan')
 
 @section('content')
 @php
-    $isPenjual = auth()->user()->role === 'penjual';
+    $isPenjual = auth()->check() && auth()->user()->role === 'penjual';
     $steps = ['Baru', 'Disiapkan', 'Dijemput', 'Selesai'];
     $currentIdx = array_search($order->status_pesanan, $steps);
-    $waText = urlencode("Halo {$order->nama_kurir}, saya ingin menanyakan pesanan Lapak Sekota nomor {$order->nomor_pesanan}.");
+    $pillClass = match($order->status_pesanan) {
+        'Baru' => 'pill-baru',
+        'Disiapkan' => 'pill-siap',
+        'Dijemput' => 'pill-jemput',
+        default => 'pill-selesai',
+    };
 @endphp
 
-<h1><a class="back" href="{{ route('pesanan.list') }}">‹</a><i data-lucide="navigation" class="icon-inline g" style="width:20px;height:20px"></i> {{ $isPenjual ? 'Kelola Pesanan' : 'Lacak Pesanan' }}</h1>
-<p class="sub g">{{ $order->status_pesanan === 'Dibatalkan' ? 'Pesanan dibatalkan' : ($order->status_pesanan === 'Tiba' ? 'Pesanan sudah sampai tujuan' : 'Estimasi tiba hari ini, 1 - 3 jam') }}</p>
-
-{{-- Timeline Pelacakan --}}
-<div class="card step">
-    @foreach($steps as $i => $st)
-        <span class="{{ ($currentIdx !== false && $i <= $currentIdx) ? 'on' : '' }}">
-            {{ ($currentIdx !== false && $i <= $currentIdx) ? '●' : '○' }} {{ $st }}
-        </span>
-    @endforeach
+<div class="row" style="margin-bottom:12px">
+    <div>
+        <h1 style="margin:0">Lacak Pesanan</h1>
+        <small>{{ $order->nomor_pesanan }}</small>
+    </div>
+    <a href="{{ route('pesanan.list') }}" class="chip" style="margin:0">Daftar Pesanan</a>
 </div>
 
-{{-- Kartu Kurir & Tombol Hubungi Kurir --}}
-@if($order->metode_pengiriman === 'Kurir lokal' && $order->status_pesanan !== 'Dibatalkan')
-    <div class="courier-box">
-        <div class="row">
-            <div class="avatar-circle"><i data-lucide="bike"></i></div>
-            <div class="grow">
-                <b>{{ $order->nama_kurir ?? 'Bang Rudi (Kurir Sekota)' }}</b><br>
-                <small>Kurir Lokal Terverifikasi · Plat B 4821 KTA</small>
-            </div>
-        </div>
-        @if(!$isPenjual)
-            <div class="btn-row">
-                <a class="btn" href="https://wa.me/{{ $order->hp_kurir ?? '6281234567890' }}?text={{ $waText }}" target="_blank">
-                    <i data-lucide="message-circle" class="icon-inline"></i> Chat Kurir (WA)
-                </a>
-                <a class="btn o" href="tel:+{{ $order->hp_kurir ?? '6281234567890' }}">
-                    <i data-lucide="phone" class="icon-inline"></i> Telepon
-                </a>
-            </div>
-        @endif
-    </div>
-@endif
-
-{{-- Panel Update Status Khusus Penjual --}}
-@if($isPenjual && $order->status_pesanan !== 'Dibatalkan')
-    <div class="card" style="background:var(--sel);border-color:var(--g)">
-        <h2><i data-lucide="truck" class="icon-inline g"></i>Perbarui Status Pesanan</h2>
-        <form method="POST" action="{{ route('pesanan-dibuat.status', $order->nomor_pesanan) }}" class="row">
-            @csrf
-            <select name="status_pesanan" style="margin:0">
-                @foreach($steps as $st)
-                    <option value="{{ $st }}" {{ $order->status_pesanan === $st ? 'selected' : '' }}>{{ $st }}</option>
-                @endforeach
-            </select>
-            <button type="submit" class="btn s" style="margin:0">Update</button>
-        </form>
-    </div>
-@endif
-
-{{-- Alamat Tujuan --}}
+{{-- Status & Progres Pelacakan --}}
 <div class="card">
-    <b><i data-lucide="map-pin" class="icon-inline g"></i>{{ $order->nama_penerima }} · {{ $order->no_hp }}</b><br>
-    <small>{{ $order->alamat }}</small>
-    @if($order->latitude && $order->longitude)
-        <br><a href="https://www.google.com/maps?q={{ $order->latitude }},{{ $order->longitude }}" target="_blank" style="font-size:11px;color:var(--g);font-weight:700;text-decoration:none">
-            <i data-lucide="external-link" style="width:11px;height:11px;vertical-align:-1px"></i> Buka titik koordinat di Maps
-        </a>
+    <div class="row" style="margin-bottom:12px">
+        <b>Status Terkini</b>
+        <span class="{{ $pillClass }}">{{ $order->status_pesanan }}</span>
+    </div>
+
+    @if($order->status_pesanan === 'Dibatalkan')
+        <div class="note" style="background:#FDECEA;color:#C0392B;margin:0">
+            Pesanan ini telah dibatalkan.
+        </div>
+    @else
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;text-align:center;margin-bottom:10px">
+            @foreach($steps as $idx => $step)
+                @php
+                    $done = $currentIdx !== false && $idx <= $currentIdx;
+                @endphp
+                <div>
+                    <div style="height:6px;border-radius:99px;background:{{ $done ? 'var(--g)' : '#E5E7EB' }};margin-bottom:6px"></div>
+                    <small style="font-size:11px;font-weight:{{ $done ? '700' : '400' }};color:{{ $done ? 'var(--g)' : 'var(--mute)' }}">
+                        {{ $step }}
+                    </small>
+                </div>
+            @endforeach
+        </div>
+        <small style="display:block;color:var(--mute)">
+            <i data-lucide="clock" style="width:12px;height:12px;vertical-align:-2px"></i>
+            Jadwal: {{ $order->jadwal_jemput ?? 'Segera diproses lapak' }}
+        </small>
     @endif
 </div>
 
-{{-- Detail Barang --}}
-@foreach($order->items as $item)
-    <div class="card">
-        <div class="row">
-            <b><i data-lucide="store" class="icon-inline g"></i>{{ $item->product->umkm->nama_usaha }}</b>
-            <small>{{ $item->product->umkm->jarak_label }}</small>
-        </div>
-        <div class="row">
-            <span class="foto {{ $item->product->warna_kartu }}">
-                @if($item->product->foto)
-                    <img src="{{ asset($item->product->foto) }}" alt="" onerror="this.remove()">
-                @endif
-            </span>
-            <div class="grow">
-                <b>{{ $item->product->nama_produk }}</b><br>
-                <small>{{ $item->qty }}x · {{ $item->keterangan ?? 'Pesanan reguler' }}</small>
-            </div>
-            <b>Rp{{ number_format($item->harga_satuan * $item->qty, 0, ',', '.') }}</b>
-        </div>
-    </div>
-@endforeach
-
+{{-- Info Pengiriman & Kurir --}}
 <div class="card">
-    <div class="row"><small>Nomor pesanan</small><b>{{ $order->nomor_pesanan }}</b></div>
-    <div class="row"><small>Pengiriman</small><b>{{ $order->metode_pengiriman }}</b></div>
-    <div class="row"><b>{{ $order->metode_pembayaran }}</b><b>Total: Rp{{ number_format($order->total_bayar, 0, ',', '.') }}</b></div>
+    <div class="b" style="margin-bottom:6px">Info Pengiriman</div>
+    <div style="font-size:13px;margin-bottom:4px">
+        <b>{{ $order->nama_penerima }}</b> · {{ $order->no_hp }}
+    </div>
+    <small style="display:block;margin-bottom:8px">{{ $order->alamat }}</small>
+
+    <div class="row" style="padding-top:8px;border-top:1px solid var(--line)">
+        <div>
+            <small style="display:block">Metode: <b>{{ $order->metode_pengiriman }}</b></small>
+            @if($order->metode_pengiriman !== 'Ambil di toko')
+                <small>Kurir: <b>{{ $order->nama_kurir ?? 'Kurir Agus' }}</b></small>
+            @endif
+        </div>
+        @if($order->metode_pengiriman !== 'Ambil di toko' && $order->hp_kurir)
+            <a href="https://wa.me/{{ preg_replace('/[^0-9]/', '', $order->hp_kurir) }}" target="_blank" class="chip green-on" style="margin:0">
+                <i data-lucide="message-circle" style="width:12px;height:12px;vertical-align:-2px"></i> Hubungi Kurir
+            </a>
+        @endif
+    </div>
 </div>
 
-@if(!$isPenjual && !in_array($order->status_pesanan, ['Tiba', 'Dibatalkan']))
-    <a class="btn o" href="https://wa.me/6281234567890?text={{ urlencode('Halo Penjual Lapak Sekota, saya bertanya soal pesanan '.$order->nomor_pesanan) }}" target="_blank">
-        <i data-lucide="store" class="icon-inline"></i> Hubungi Penjual
-    </a>
-    <form method="POST" action="{{ route('pesanan-dibuat.batal', $order->nomor_pesanan) }}" onsubmit="return confirm('Batalkan pesanan ini?')">
-        @csrf
-        <button type="submit" class="btn danger">Batalkan pesanan</button>
-    </form>
+{{-- Daftar Produk dengan Foto --}}
+<div class="card">
+    <div class="b" style="margin-bottom:10px">Produk Dipesan</div>
+
+    @foreach($order->items as $item)
+        @php
+            $prod = $item->product;
+            $fotoSrc = ($prod && $prod->foto)
+                ? (str_starts_with($prod->foto, 'data:') ? $prod->foto : asset($prod->foto))
+                : '';
+        @endphp
+        <div class="row" style="gap:10px;align-items:center;{{ !$loop->last ? 'padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--line)' : '' }}">
+            <span class="foto {{ $prod->warna_kartu ?? 'c2' }}" style="width:54px;height:54px;border-radius:12px;flex-shrink:0;overflow:hidden">
+                @if($fotoSrc)
+                    <img src="{{ $fotoSrc }}" alt="{{ $prod->nama_produk ?? 'Produk' }}" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">
+                @endif
+            </span>
+
+            <div class="grow">
+                <small>{{ $prod->umkm->nama_usaha ?? 'UMKM Lokal' }}</small>
+                <div class="b">{{ $prod->nama_produk ?? 'Produk' }}</div>
+                @if($item->keterangan)
+                    <small style="color:var(--g);display:block">{{ $item->keterangan }}</small>
+                @endif
+                <small>{{ $item->qty }} x Rp{{ number_format($item->harga_satuan, 0, ',', '.') }}</small>
+            </div>
+
+            <div class="price-amber">
+                Rp{{ number_format($item->qty * $item->harga_satuan, 0, ',', '.') }}
+            </div>
+        </div>
+    @endforeach
+</div>
+
+{{-- Rincian Pembayaran --}}
+<div class="card">
+    <div class="row" style="margin-bottom:6px">
+        <small>Metode pembayaran</small>
+        <b>{{ $order->metode_pembayaran }}</b>
+    </div>
+    <div class="row" style="margin-bottom:6px">
+        <small>Subtotal produk</small>
+        <b>Rp{{ number_format($order->subtotal, 0, ',', '.') }}</b>
+    </div>
+    @if(($order->potongan_voucher ?? 0) > 0)
+        <div class="row" style="margin-bottom:6px;color:var(--g)">
+            <small>Potongan voucher</small>
+            <b>-Rp{{ number_format($order->potongan_voucher, 0, ',', '.') }}</b>
+        </div>
+    @endif
+    <div class="row" style="margin-bottom:6px">
+        <small>Ongkos kirim</small>
+        <b>{{ $order->ongkir == 0 ? 'Gratis' : 'Rp' . number_format($order->ongkir, 0, ',', '.') }}</b>
+    </div>
+    <div class="row" style="padding-top:8px;border-top:1px solid var(--line);margin-bottom:6px">
+        <b>Total Bayar</b>
+        <b style="font-size:16px;color:var(--g)">Rp{{ number_format($order->total_bayar, 0, ',', '.') }}</b>
+    </div>
+    @if(!$isPenjual && ($order->poin_didapat ?? 0) > 0)
+        <small style="color:var(--g)">Poin didapat dari pesanan ini: <b>+{{ $order->poin_didapat }} poin</b></small>
+    @endif
+</div>
+
+{{-- Tombol Aksi Penjual / Pembeli --}}
+@if($isPenjual)
+    @if($order->status_pesanan === 'Baru')
+        <form method="POST" action="{{ action([\App\Http\Controllers\LapakSekotaController::class, 'updateStatusPesanan'], $order->nomor_pesanan) }}">
+            @csrf
+            <input type="hidden" name="status_pesanan" value="Disiapkan">
+            <button type="submit" class="btn btn-green">Terima & Siapkan Pesanan</button>
+        </form>
+    @elseif($order->status_pesanan === 'Disiapkan')
+        <form method="POST" action="{{ action([\App\Http\Controllers\LapakSekotaController::class, 'updateStatusPesanan'], $order->nomor_pesanan) }}">
+            @csrf
+            <input type="hidden" name="status_pesanan" value="Dijemput">
+            <button type="submit" class="btn btn-green">Serahkan ke Kurir</button>
+        </form>
+    @elseif($order->status_pesanan === 'Dijemput')
+        <form method="POST" action="{{ action([\App\Http\Controllers\LapakSekotaController::class, 'updateStatusPesanan'], $order->nomor_pesanan) }}">
+            @csrf
+            <input type="hidden" name="status_pesanan" value="Selesai">
+            <button type="submit" class="btn btn-green">Tandai Pesanan Selesai</button>
+        </form>
+    @endif
+@else
+    <a href="{{ route('beranda') }}" class="btn y" style="text-align:center">Belanja Lagi</a>
+    @if($order->status_pesanan === 'Baru')
+        <form method="POST" action="{{ action([\App\Http\Controllers\LapakSekotaController::class, 'batalkanPesanan'], $order->nomor_pesanan) }}">
+            @csrf
+            <button type="submit" class="btn o">Batalkan Pesanan</button>
+        </form>
+    @endif
 @endif
 @endsection

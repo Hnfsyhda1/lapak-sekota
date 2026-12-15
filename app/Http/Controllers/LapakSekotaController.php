@@ -72,6 +72,27 @@ class LapakSekotaController extends Controller
         return 'uploads/products/' . $filename;
     }
 
+    private function hitungVoucher(?string $kodeVoucher, int $subtotal): array
+    {
+        $kode = strtoupper(trim((string) $kodeVoucher));
+        if ($kode === '') {
+            return ['kode' => null, 'potongan' => 0, 'voucher' => null];
+        }
+
+        $v = Voucher::where('kode_voucher', $kode)->first();
+        if (!$v) {
+            return ['kode' => $kode, 'potongan' => 0, 'voucher' => null];
+        }
+
+        $potongan = $v->is_persen
+            ? min($v->maks_diskon ?? 20000, (int) round($subtotal * ($v->nominal_diskon / 100)))
+            : (int) $v->nominal_diskon;
+
+        $potongan = min($subtotal, max(0, $potongan));
+
+        return ['kode' => $v->kode_voucher, 'potongan' => $potongan, 'voucher' => $v];
+    }
+
     // ==================== AUTH ====================
     public function showLogin()
     {
@@ -487,19 +508,28 @@ class LapakSekotaController extends Controller
             ->get();
         $subtotal = $items->sum(fn($item) => $item->qty * $item->harga_satuan);
 
-        $kodeVoucher = $request->query('voucher');
-        $potongan = 0;
-        if ($kodeVoucher) {
-            $v = Voucher::where('kode_voucher', strtoupper($kodeVoucher))->first();
-            if ($v) {
-                $potongan = $v->is_persen
-                    ? min($v->maks_diskon ?? 20000, (int) round($subtotal * ($v->nominal_diskon / 100)))
-                    : $v->nominal_diskon;
+        $voucherError = null;
+        if ($request->has('voucher')) {
+            $inputKode = trim((string) $request->query('voucher'));
+            if ($inputKode === '') {
+                session()->forget('voucher_code');
+            } else {
+                $cek = $this->hitungVoucher($inputKode, $subtotal);
+                if ($cek['voucher']) {
+                    session(['voucher_code' => $cek['kode']]);
+                } else {
+                    session()->forget('voucher_code');
+                    $voucherError = 'Kode voucher "' . strtoupper($inputKode) . '" tidak valid.';
+                }
             }
         }
+
+        $hasil = $this->hitungVoucher(session('voucher_code'), $subtotal);
+        $kodeVoucher = $hasil['voucher'] ? $hasil['kode'] : null;
+        $potongan = $hasil['potongan'];
         $total = max(0, $subtotal - $potongan);
 
-        return view('pages.08-keranjang', compact('items', 'subtotal', 'potongan', 'total', 'kodeVoucher'));
+        return view('pages.08-keranjang', compact('items', 'subtotal', 'potongan', 'total', 'kodeVoucher', 'voucherError'));
     }
 
     public function tambahKeranjang(Request $request)
@@ -536,16 +566,36 @@ class LapakSekotaController extends Controller
         return back();
     }
 
-    public function checkout()
+    public function checkout(Request $request)
     {
         $items = Cart::with('product.umkm')->where('user_id', Auth::id())->orderBy('id')->get();
         $jumlahToko = $items->pluck('product.umkm_id')->unique()->count();
         $subtotal = $items->sum(fn($item) => $item->qty * $item->harga_satuan);
-        $ongkir = 5000;
-        $total = $subtotal + $ongkir;
-        $estimasiPoin = (int) floor($subtotal / 1000);
 
-        return view('pages.09-checkout', compact('items', 'jumlahToko', 'subtotal', 'ongkir', 'total', 'estimasiPoin'));
+        $kodeInput = $request->query('voucher', session('voucher_code'));
+        $hasil = $this->hitungVoucher($kodeInput, $subtotal);
+        $kodeVoucher = $hasil['voucher'] ? $hasil['kode'] : null;
+        $potongan = $hasil['potongan'];
+
+        if ($kodeVoucher) {
+            session(['voucher_code' => $kodeVoucher]);
+        }
+
+        $ongkir = 5000;
+        $subtotalSetelahDiskon = max(0, $subtotal - $potongan);
+        $total = $subtotalSetelahDiskon + $ongkir;
+        $estimasiPoin = (int) floor($subtotalSetelahDiskon / 1000);
+
+        return view('pages.09-checkout', compact(
+            'items',
+            'jumlahToko',
+            'subtotal',
+            'ongkir',
+            'potongan',
+            'kodeVoucher',
+            'total',
+            'estimasiPoin'
+        ));
     }
 
     public function prosesCheckout(Request $request)
@@ -558,11 +608,17 @@ class LapakSekotaController extends Controller
 
         $order = DB::transaction(function () use ($request, $items, $userId) {
             $subtotal = $items->sum(fn($i) => $i->qty * $i->harga_satuan);
+            $kodeInput = $request->input('voucher', session('voucher_code'));
+            $hasil = $this->hitungVoucher($kodeInput, $subtotal);
+            $potongan = $hasil['potongan'];
+
             $metodePengiriman = $request->input('metode_pengiriman', 'Kurir lokal');
             $ongkir = $metodePengiriman === 'Ambil di toko' ? 0 : 5000;
             $metodePembayaran = $request->input('metode_pembayaran', 'QRIS');
-            $totalBayar = $subtotal + $ongkir;
-            $poin = (int) floor($subtotal / 1000);
+
+            $subtotalSetelahDiskon = max(0, $subtotal - $potongan);
+            $totalBayar = $subtotalSetelahDiskon + $ongkir;
+            $poin = (int) floor($subtotalSetelahDiskon / 1000);
 
             $order = Order::create([
                 'user_id' => $userId,
@@ -577,7 +633,7 @@ class LapakSekotaController extends Controller
                 'ongkir' => $ongkir,
                 'metode_pembayaran' => $metodePembayaran,
                 'subtotal' => $subtotal,
-                'potongan_voucher' => 0,
+                'potongan_voucher' => $potongan,
                 'total_bayar' => $totalBayar,
                 'poin_didapat' => $poin,
                 'status_pesanan' => 'Baru',
@@ -602,6 +658,7 @@ class LapakSekotaController extends Controller
             ]);
 
             Cart::where('user_id', $userId)->delete();
+            session()->forget('voucher_code');
             return $order;
         });
 

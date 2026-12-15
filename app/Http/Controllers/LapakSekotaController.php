@@ -33,7 +33,6 @@ class LapakSekotaController extends Controller
             }
         }
 
-        // Cari UMKM berdasarkan nama user yang sudah terdaftar sebelumnya
         $umkm = Umkm::where('nama_usaha', $user->name)->first();
 
         if (!$umkm) {
@@ -46,7 +45,7 @@ class LapakSekotaController extends Controller
                 'latitude' => -6.3460000,
                 'longitude' => 106.7390000,
                 'estimasi_menit' => 6,
-                'grafik_omzet' => [45, 65, 95, 50],
+                'grafik_omzet' => [0, 0, 0, 0],
                 'izinkan_bank' => true,
             ]);
         }
@@ -107,7 +106,7 @@ class LapakSekotaController extends Controller
                         'latitude' => -6.3460000,
                         'longitude' => 106.7390000,
                         'estimasi_menit' => 6,
-                        'grafik_omzet' => [45, 65, 95, 50],
+                        'grafik_omzet' => [0, 0, 0, 0],
                         'izinkan_bank' => true,
                     ]);
                 $updates['umkm_id'] = $ownUmkm->id;
@@ -140,7 +139,7 @@ class LapakSekotaController extends Controller
                 'latitude' => -6.3460000,
                 'longitude' => 106.7390000,
                 'estimasi_menit' => 6,
-                'grafik_omzet' => [45, 65, 95, 50],
+                'grafik_omzet' => [0, 0, 0, 0],
                 'izinkan_bank' => true,
             ]);
             $umkmId = $umkm->id;
@@ -200,7 +199,7 @@ class LapakSekotaController extends Controller
             ->orderBy('id')
             ->get();
 
-        $cartCount = Cart::sum('qty');
+        $cartCount = Cart::where('user_id', $user->id)->sum('qty');
         return view('index', compact('products', 'kategori', 'q', 'cartCount'));
     }
 
@@ -337,6 +336,8 @@ class LapakSekotaController extends Controller
         if ($user->role === 'penjual') {
             $umkm = $this->currentSellerUmkm();
             $query->whereHas('items.product', fn($q) => $q->where('umkm_id', $umkm->id));
+        } else {
+            $query->where('user_id', $user->id);
         }
 
         $allOrders = $query->get();
@@ -357,9 +358,20 @@ class LapakSekotaController extends Controller
 
     public function pesananDibuat($kode = null)
     {
+        /** @var User $user */
+        $user = Auth::user();
+        $query = Order::with('items.product.umkm');
+
+        if ($user->role === 'penjual') {
+            $umkm = $this->currentSellerUmkm();
+            $query->whereHas('items.product', fn($q) => $q->where('umkm_id', $umkm->id));
+        } else {
+            $query->where('user_id', $user->id);
+        }
+
         $order = $kode
-            ? Order::with('items.product.umkm')->where('nomor_pesanan', $kode)->first()
-            : Order::with('items.product.umkm')->latest('id')->first();
+            ? $query->where('nomor_pesanan', $kode)->first()
+            : $query->latest('id')->first();
 
         if (!$order) {
             return redirect()->route('pesanan.list')->with('msg', 'Belum ada data pesanan.');
@@ -388,7 +400,7 @@ class LapakSekotaController extends Controller
 
     public function batalkanPesanan($kode)
     {
-        $order = Order::where('nomor_pesanan', $kode)->firstOrFail();
+        $order = Order::where('user_id', Auth::id())->where('nomor_pesanan', $kode)->firstOrFail();
         $order->update(['status_pesanan' => 'Dibatalkan']);
         return back()->with('msg', 'Pesanan ' . $kode . ' dibatalkan.');
     }
@@ -417,7 +429,10 @@ class LapakSekotaController extends Controller
     // ==================== FITUR PEMBELI (KERANJANG, CHECKOUT, GPS, PATUNGAN, POIN, AKUN) ====================
     public function keranjang(Request $request)
     {
-        $items = Cart::with('product.umkm')->orderBy('id')->get();
+        $items = Cart::with('product.umkm')
+            ->where('user_id', Auth::id())
+            ->orderBy('id')
+            ->get();
         $subtotal = $items->sum(fn($item) => $item->qty * $item->harga_satuan);
 
         $kodeVoucher = $request->query('voucher');
@@ -438,12 +453,16 @@ class LapakSekotaController extends Controller
     public function tambahKeranjang(Request $request)
     {
         $product = Product::findOrFail($request->product_id);
-        $cart = Cart::where('product_id', $product->id)->where('is_patungan', false)->first();
+        $cart = Cart::where('user_id', Auth::id())
+            ->where('product_id', $product->id)
+            ->where('is_patungan', false)
+            ->first();
 
         if ($cart) {
             $cart->increment('qty');
         } else {
             Cart::create([
+                'user_id' => Auth::id(),
                 'product_id' => $product->id,
                 'qty' => 1,
                 'harga_satuan' => $product->harga,
@@ -456,7 +475,7 @@ class LapakSekotaController extends Controller
 
     public function updateQty(Request $request, $id)
     {
-        $cart = Cart::findOrFail($id);
+        $cart = Cart::where('user_id', Auth::id())->findOrFail($id);
         if ($request->action === 'inc') {
             $cart->increment('qty');
         } elseif ($request->action === 'dec') {
@@ -467,7 +486,7 @@ class LapakSekotaController extends Controller
 
     public function checkout()
     {
-        $items = Cart::with('product.umkm')->orderBy('id')->get();
+        $items = Cart::with('product.umkm')->where('user_id', Auth::id())->orderBy('id')->get();
         $jumlahToko = $items->pluck('product.umkm_id')->unique()->count();
         $subtotal = $items->sum(fn($item) => $item->qty * $item->harga_satuan);
         $ongkir = 5000;
@@ -479,12 +498,13 @@ class LapakSekotaController extends Controller
 
     public function prosesCheckout(Request $request)
     {
-        $items = Cart::with('product')->get();
+        $userId = Auth::id();
+        $items = Cart::with('product')->where('user_id', $userId)->get();
         if ($items->isEmpty()) {
             return redirect()->route('beranda');
         }
 
-        $order = DB::transaction(function () use ($request, $items) {
+        $order = DB::transaction(function () use ($request, $items, $userId) {
             $subtotal = $items->sum(fn($i) => $i->qty * $i->harga_satuan);
             $metodePengiriman = $request->input('metode_pengiriman', 'Kurir lokal');
             $ongkir = $metodePengiriman === 'Ambil di toko' ? 0 : 5000;
@@ -493,6 +513,7 @@ class LapakSekotaController extends Controller
             $poin = (int) floor($subtotal / 1000);
 
             $order = Order::create([
+                'user_id' => $userId,
                 'nomor_pesanan' => '#LS-' . random_int(1000, 9999),
                 'nama_penerima' => $request->input('nama_penerima', Auth::user()->name),
                 'no_hp' => $request->input('no_hp', '0812-8890-4412'),
@@ -523,11 +544,12 @@ class LapakSekotaController extends Controller
             }
 
             PointHistory::create([
+                'user_id' => $userId,
                 'keterangan' => 'Belanja lokal (' . $order->nomor_pesanan . ')',
                 'perubahan' => $poin,
             ]);
 
-            Cart::truncate();
+            Cart::where('user_id', $userId)->delete();
             return $order;
         });
 
@@ -538,9 +560,15 @@ class LapakSekotaController extends Controller
     {
         /** @var User $user */
         $user = Auth::user();
-        $totalPoin = (int) PointHistory::sum('perubahan');
-        $totalPesanan = Order::count();
-        $umkm = $user->role === 'penjual' ? $this->currentSellerUmkm() : null;
+        if ($user->role === 'penjual') {
+            $umkm = $this->currentSellerUmkm();
+            $totalPoin = 0;
+            $totalPesanan = Order::whereHas('items.product', fn($q) => $q->where('umkm_id', $umkm->id))->count();
+        } else {
+            $umkm = null;
+            $totalPoin = (int) PointHistory::where('user_id', $user->id)->sum('perubahan');
+            $totalPesanan = Order::where('user_id', $user->id)->count();
+        }
 
         return view('pages.12-akun', compact('user', 'totalPoin', 'totalPesanan', 'umkm'));
     }
@@ -620,6 +648,7 @@ class LapakSekotaController extends Controller
             $gb->increment('peserta_saat_ini');
         }
         Cart::create([
+            'user_id' => Auth::id(),
             'product_id' => $gb->product_id,
             'qty' => 1,
             'harga_satuan' => $gb->harga_patungan,
@@ -653,18 +682,21 @@ class LapakSekotaController extends Controller
 
     public function poinBelanja()
     {
-        $totalPoin = (int) PointHistory::sum('perubahan');
+        $userId = Auth::id();
+        $totalPoin = (int) PointHistory::where('user_id', $userId)->sum('perubahan');
         $vouchers = Voucher::orderBy('poin_dibutuhkan')->get();
-        $histories = PointHistory::orderBy('id')->get();
+        $histories = PointHistory::where('user_id', $userId)->orderBy('id')->get();
         return view('pages.06-poin-belanja', compact('totalPoin', 'vouchers', 'histories'));
     }
 
     public function tukarVoucher($id)
     {
+        $userId = Auth::id();
         $voucher = Voucher::findOrFail($id);
-        $totalPoin = (int) PointHistory::sum('perubahan');
+        $totalPoin = (int) PointHistory::where('user_id', $userId)->sum('perubahan');
         if ($totalPoin >= $voucher->poin_dibutuhkan) {
             PointHistory::create([
+                'user_id' => $userId,
                 'keterangan' => 'Tukar ' . strtolower($voucher->nama_voucher),
                 'perubahan' => -$voucher->poin_dibutuhkan,
             ]);

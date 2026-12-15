@@ -24,8 +24,16 @@
     @php
         $on = trim($__env->yieldContent('tabbar'));
         $isPenjual = auth()->check() && auth()->user()->role === 'penjual';
-        $navCartCount = !$isPenjual ? \App\Models\Cart::sum('qty') : 0;
-        $navOrderCount = \App\Models\Order::where('status_pesanan', 'Baru')->count();
+        $navCartCount = (auth()->check() && !$isPenjual)
+            ? \App\Models\Cart::where('user_id', auth()->id())->sum('qty')
+            : 0;
+        $navOrderCount = 0;
+        if ($isPenjual && auth()->user()->umkm_id) {
+            $umkmId = auth()->user()->umkm_id;
+            $navOrderCount = \App\Models\Order::where('status_pesanan', 'Baru')
+                ->whereHas('items.product', fn($q) => $q->where('umkm_id', $umkmId))
+                ->count();
+        }
     @endphp
     <nav class="tabbar" id="tabbar">
         @if($isPenjual)

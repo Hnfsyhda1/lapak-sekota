@@ -92,7 +92,7 @@
             <b>Izinkan akses Bank Daerah</b><br>
             <small>Bagikan ringkasan arus kas terverifikasi untuk pengajuan KUR mikro tanpa agunan.</small>
         </div>
-        <form method="POST" action="{{ route('rapor.bank.toggle') }}">
+        <form method="POST" action="{{ action([\App\Http\Controllers\LapakSekotaController::class, 'toggleBankAccess']) }}">
             @csrf
             <label class="switch">
                 <input type="checkbox" {{ $umkm->izinkan_bank ? 'checked' : '' }} onchange="this.form.submit()">
@@ -102,7 +102,7 @@
     </div>
 
     <div style="margin-top:12px">
-        <form method="POST" action="{{ route('rapor.kirim') }}">
+        <form method="POST" action="{{ action([\App\Http\Controllers\LapakSekotaController::class, 'kirimRapor']) }}">
             @csrf
             <button type="submit" class="btn btn-green"
                 {{ (!$hasActivity || !$umkm->izinkan_bank || $umkm->status_bank === 'ditinjau') ? 'disabled' : '' }}
